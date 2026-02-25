@@ -1,0 +1,1202 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>Advanced PDF Editor</title>
+    
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- PDF.js for rendering -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+    <script>
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js';
+    </script>
+    
+    <!-- PDF-Lib for modifying and saving -->
+    <script src="https://unpkg.com/pdf-lib@1.17.1/dist/pdf-lib.min.js"></script>
+
+    <!-- FontAwesome for Icons -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    
+    <!-- Cursive Font for Typed Signatures -->
+    <link href="https://fonts.googleapis.com/css2?family=Dancing+Script:wght@700&display=swap" rel="stylesheet">
+
+    <style>
+        body { font-family: 'Inter', sans-serif; overscroll-behavior-y: none; }
+        
+        .page-wrapper {
+            position: relative;
+            margin: 0 auto 24px auto;
+            box-shadow: 0 10px 15px -3px rgba(0, 0, 0, 0.1), 0 4px 6px -2px rgba(0, 0, 0, 0.05);
+            background: white;
+        }
+
+        .pdf-overlay {
+            position: absolute;
+            top: 0;
+            left: 0;
+            width: 100%;
+            height: 100%;
+            z-index: 10;
+            overflow: hidden;
+        }
+
+        .annotation {
+            position: absolute;
+            border: 2px dashed transparent;
+            cursor: move;
+            user-select: none;
+            display: flex;
+            align-items: flex-start;
+            box-sizing: border-box;
+        }
+
+        .annotation.selected { border-color: #3b82f6; }
+
+        .annotation .delete-btn {
+            display: none;
+            position: absolute;
+            top: -12px;
+            right: -12px;
+            background: #ef4444;
+            color: white;
+            border-radius: 50%;
+            width: 24px;
+            height: 24px;
+            text-align: center;
+            line-height: 24px;
+            cursor: pointer;
+            font-size: 12px;
+            z-index: 20;
+        }
+
+        .annotation.selected .delete-btn { display: block; }
+
+        .annotation-text {
+            min-width: 20px;
+            min-height: 24px;
+            padding: 2px 4px;
+            outline: none;
+            font-family: Helvetica, Arial, sans-serif;
+            line-height: 1;
+            white-space: pre-wrap;
+            word-break: break-word;
+            cursor: text;
+        }
+        
+        .annotation-text:empty:before {
+            content: "Type here...";
+            color: #9ca3af;
+        }
+
+        .annotation-shape-wrapper {
+            position: relative;
+            width: 100%;
+            height: 100%;
+            resize: both;
+            overflow: hidden;
+            min-width: 20px;
+            min-height: 20px;
+        }
+
+        .annotation-image {
+            width: 100%;
+            height: 100%;
+            pointer-events: none;
+            display: block;
+        }
+
+        .annotation-svg-wrapper {
+            position: absolute;
+            pointer-events: none; /* Let drag events pass to parent */
+            top: 0; left: 0; width: 100%; height: 100%;
+        }
+
+        .search-highlight {
+            position: absolute;
+            background-color: rgba(34, 197, 94, 0.4); /* Green highlight */
+            border-radius: 2px;
+            pointer-events: none;
+            z-index: 5;
+        }
+
+        /* Tool active states */
+        .tool-active {
+            background-color: #eff6ff;
+            border-color: #3b82f6;
+            color: #2563eb;
+        }
+
+        #pdf-container { cursor: default; }
+        #pdf-container.mode-text { cursor: text; }
+        #pdf-container.mode-date, #pdf-container.mode-check, #pdf-container.mode-cross,
+        #pdf-container.mode-signature, #pdf-container.mode-image, #pdf-container.mode-whiteout,
+        #pdf-container.mode-highlight, #pdf-container.mode-circle, #pdf-container.mode-arrow { cursor: crosshair; }
+        #pdf-container.mode-pen { cursor: url('data:image/svg+xml;utf8,<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="black" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19l7-7 3 3-7 7-3-3z"></path><path d="M18 13l-1.5-7.5L2 2l3.5 14.5L13 18l5-5z"></path><path d="M2 2l7.586 7.586"></path><circle cx="11" cy="11" r="2"></circle></svg>') 0 16, pointer; }
+        
+        .modal-bg { background-color: rgba(0, 0, 0, 0.5); }
+        .font-cursive { font-family: 'Dancing Script', cursive; }
+        .sig-tab.active { border-bottom: 2px solid #2563eb; color: #2563eb; font-weight: 600; }
+        .saved-sig-item { border: 2px solid transparent; }
+        .saved-sig-item.selected { border-color: #3b82f6; background-color: #eff6ff; }
+        
+        /* Thumbnails for Page Manager */
+        .page-thumb-wrapper { border: 2px solid transparent; cursor: pointer; position: relative; }
+        .page-thumb-wrapper.selected { border-color: #3b82f6; background-color: #eff6ff; }
+    </style>
+</head>
+<body class="bg-gray-100 h-screen flex overflow-hidden">
+
+    <!-- Sidebar Tools -->
+    <aside class="w-72 bg-white border-r border-gray-200 flex flex-col shadow-lg z-20 flex-shrink-0">
+        <div class="p-6 border-b border-gray-100">
+            <h1 class="text-2xl font-bold text-gray-800 flex items-center gap-2">
+                <i class="fa-solid fa-file-pdf text-red-500"></i> PDF Editor
+            </h1>
+            <p class="text-sm text-gray-500 mt-1">Professional PDF Toolkit.</p>
+        </div>
+
+        <div class="p-4 flex-1 overflow-y-auto space-y-5">
+            <!-- Upload & Pages Group -->
+            <div class="flex gap-2">
+                <label class="flex-1 flex flex-col items-center justify-center p-3 bg-white border-2 border-dashed border-gray-300 rounded-lg cursor-pointer hover:border-blue-500 hover:bg-blue-50 transition-colors">
+                    <i class="fa-solid fa-cloud-arrow-up text-gray-400 mb-1"></i>
+                    <span class="text-[10px] font-bold text-gray-600 uppercase">Load PDF</span>
+                    <input type="file" id="file-upload" accept="application/pdf" class="hidden">
+                </label>
+                <button onclick="openPageManager()" id="btn-page-manager" class="flex-1 flex flex-col items-center justify-center p-3 bg-white border border-gray-200 rounded-lg hover:bg-gray-50 transition-colors opacity-50 pointer-events-none">
+                    <i class="fa-solid fa-layer-group text-blue-500 mb-1"></i>
+                    <span class="text-[10px] font-bold text-gray-600 uppercase">Manage Pages</span>
+                </button>
+            </div>
+
+            <!-- Tools Section -->
+            <div id="tools-section" class="opacity-50 pointer-events-none transition-opacity space-y-4">
+                
+                <!-- Insert Group -->
+                <div>
+                    <h3 class="text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-2">Insert</h3>
+                    <div class="grid grid-cols-4 gap-2">
+                        <button onclick="setMode('text')" id="btn-text" class="tool-btn flex flex-col items-center justify-center p-2 border rounded hover:bg-gray-50 transition-colors h-12">
+                            <i class="fa-solid fa-t text-sm mb-1"></i><span class="text-[9px] font-medium">Text</span>
+                        </button>
+                        <button onclick="setMode('date')" id="btn-date" class="tool-btn flex flex-col items-center justify-center p-2 border rounded hover:bg-gray-50 transition-colors h-12">
+                            <i class="fa-regular fa-calendar text-sm mb-1"></i><span class="text-[9px] font-medium">Date</span>
+                        </button>
+                        <button onclick="setMode('check')" id="btn-check" class="tool-btn flex flex-col items-center justify-center p-2 border rounded hover:bg-gray-50 transition-colors h-12">
+                            <i class="fa-solid fa-check text-sm mb-1"></i><span class="text-[9px] font-medium">Check</span>
+                        </button>
+                        <button onclick="setMode('cross')" id="btn-cross" class="tool-btn flex flex-col items-center justify-center p-2 border rounded hover:bg-gray-50 transition-colors h-12">
+                            <i class="fa-solid fa-xmark text-sm mb-1"></i><span class="text-[9px] font-medium">Cross</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Markups Group -->
+                <div>
+                    <h3 class="text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-2">Draw & Markup</h3>
+                    <div class="grid grid-cols-3 gap-2">
+                        <button onclick="setMode('pen')" id="btn-pen" class="tool-btn flex flex-col items-center justify-center p-2 border rounded hover:bg-gray-50 transition-colors h-12">
+                            <i class="fa-solid fa-pen text-blue-500 mb-1"></i><span class="text-[9px] font-medium">Pen</span>
+                        </button>
+                        <button onclick="setMode('highlight')" id="btn-highlight" class="tool-btn flex flex-col items-center justify-center p-2 border rounded hover:bg-gray-50 transition-colors h-12">
+                            <i class="fa-solid fa-highlighter text-yellow-500 mb-1"></i><span class="text-[9px] font-medium">Highlight</span>
+                        </button>
+                        <button onclick="setMode('whiteout')" id="btn-whiteout" class="tool-btn flex flex-col items-center justify-center p-2 border rounded hover:bg-gray-50 transition-colors h-12">
+                            <i class="fa-solid fa-eraser text-gray-500 mb-1"></i><span class="text-[9px] font-medium">Whiteout</span>
+                        </button>
+                        <button onclick="setMode('circle')" id="btn-circle" class="tool-btn flex flex-col items-center justify-center p-2 border rounded hover:bg-gray-50 transition-colors h-12">
+                            <i class="fa-regular fa-circle text-red-500 mb-1"></i><span class="text-[9px] font-medium">Circle</span>
+                        </button>
+                        <button onclick="setMode('arrow')" id="btn-arrow" class="tool-btn flex flex-col items-center justify-center p-2 border rounded hover:bg-gray-50 transition-colors h-12">
+                            <i class="fa-solid fa-arrow-right-long text-purple-500 mb-1"></i><span class="text-[9px] font-medium">Arrow</span>
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Media Group -->
+                <div>
+                    <h3 class="text-[11px] font-bold text-gray-400 uppercase tracking-wider mb-2">Media</h3>
+                    <div class="grid grid-cols-2 gap-2">
+                        <button onclick="openSignatureModal()" id="btn-signature" class="tool-btn flex items-center justify-center gap-2 p-2 border rounded hover:bg-gray-50 transition-colors">
+                            <i class="fa-solid fa-signature text-blue-500"></i><span class="text-xs font-medium">Signature</span>
+                        </button>
+                        <label id="btn-image" class="tool-btn flex items-center justify-center gap-2 p-2 border rounded hover:bg-gray-50 transition-colors cursor-pointer m-0">
+                            <i class="fa-regular fa-image text-green-500"></i><span class="text-xs font-medium">Image</span>
+                            <input type="file" id="image-upload" accept="image/*" class="hidden">
+                        </label>
+                    </div>
+                </div>
+
+                <div class="text-[10px] text-gray-500 italic bg-blue-50 p-2 rounded border border-blue-100">
+                    <i class="fa-solid fa-magic text-blue-400 mr-1"></i> Forms automatically become editable!
+                </div>
+            </div>
+        </div>
+
+        <!-- Export Section -->
+        <div class="p-4 border-t border-gray-100 bg-gray-50">
+            <button id="btn-save" onclick="savePDF()" class="w-full py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm font-medium shadow-sm transition-colors flex justify-center items-center gap-2 opacity-50 pointer-events-none">
+                <i class="fa-solid fa-download"></i> Save Document
+            </button>
+        </div>
+    </aside>
+
+    <!-- Main Workspace -->
+    <main class="flex-1 flex flex-col relative h-full bg-gray-200 overflow-hidden">
+        
+        <!-- Top Control Bar -->
+        <header class="h-14 bg-white shadow-sm flex items-center justify-between px-6 z-10 border-b border-gray-200">
+            <div class="flex items-center gap-2">
+                <button onclick="zoom(-0.25)" class="p-1.5 px-3 bg-gray-100 rounded hover:bg-gray-200 text-sm font-medium"><i class="fa-solid fa-minus"></i></button>
+                <span id="zoom-level" class="text-sm font-medium w-16 text-center">150%</span>
+                <button onclick="zoom(0.25)" class="p-1.5 px-3 bg-gray-100 rounded hover:bg-gray-200 text-sm font-medium"><i class="fa-solid fa-plus"></i></button>
+            </div>
+            
+            <!-- Search Bar -->
+            <div class="relative flex items-center">
+                <i class="fa-solid fa-search absolute left-3 text-gray-400 text-sm"></i>
+                <input type="text" id="pdf-search" placeholder="Search text in PDF..." class="pl-9 pr-4 py-1.5 text-sm border border-gray-300 rounded-full focus:outline-none focus:border-blue-500 w-64" onkeyup="if(event.key === 'Enter') executeSearch()">
+                <button onclick="executeSearch()" class="absolute right-1 px-2 py-1 text-xs bg-gray-100 rounded-full hover:bg-gray-200 font-medium">Find</button>
+            </div>
+
+            <div class="text-sm text-gray-600 font-medium" id="status-text">
+                Please upload a PDF to begin.
+            </div>
+        </header>
+
+        <!-- Formatting Toolbar (Floating) -->
+        <div id="format-toolbar" class="hidden absolute bg-white shadow-xl border border-gray-200 rounded-lg p-2 flex items-center gap-3 z-50">
+            <div class="flex items-center gap-1">
+                <label class="text-xs text-gray-500 font-medium ml-1">Size / Width</label>
+                <input type="number" id="tool-size" class="w-16 border rounded px-1 py-0.5 text-sm" value="16" min="2" max="72" onchange="updateSelectedFormat()">
+            </div>
+            <div class="flex items-center gap-1">
+                <label class="text-xs text-gray-500 font-medium">Color</label>
+                <input type="color" id="tool-color" class="w-8 h-8 border-0 p-0 cursor-pointer rounded" value="#000000" onchange="updateSelectedFormat()">
+            </div>
+        </div>
+
+        <!-- PDF Scrolling Container -->
+        <div id="pdf-container" class="flex-1 overflow-y-auto p-8 relative" onclick="handleContainerClick(event)">
+            <!-- Pages will be injected here -->
+        </div>
+    </main>
+
+    <!-- Page Manager Modal -->
+    <div id="page-modal" class="fixed inset-0 z-50 hidden flex flex-col modal-bg p-8">
+        <div class="bg-white rounded-xl shadow-2xl flex flex-col h-full max-w-6xl mx-auto w-full">
+            <div class="p-4 border-b border-gray-200 flex justify-between items-center bg-gray-50 rounded-t-xl">
+                <h2 class="text-xl font-bold"><i class="fa-solid fa-layer-group text-blue-500 mr-2"></i> Page Management</h2>
+                <div class="space-x-2">
+                    <button onclick="pmAction('rotate-ccw')" class="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-50 text-sm"><i class="fa-solid fa-rotate-left mr-1"></i> Rotate CCW</button>
+                    <button onclick="pmAction('rotate-cw')" class="px-3 py-1.5 bg-white border border-gray-300 rounded hover:bg-gray-50 text-sm"><i class="fa-solid fa-rotate-right mr-1"></i> Rotate CW</button>
+                    <button onclick="pmAction('add-blank')" class="px-3 py-1.5 bg-green-50 border border-green-200 text-green-700 rounded hover:bg-green-100 text-sm"><i class="fa-solid fa-plus mr-1"></i> Add Blank</button>
+                    <button onclick="pmAction('delete')" class="px-3 py-1.5 bg-red-50 border border-red-200 text-red-700 rounded hover:bg-red-100 text-sm"><i class="fa-solid fa-trash mr-1"></i> Delete</button>
+                </div>
+            </div>
+            <div class="flex-1 overflow-y-auto p-6 bg-gray-100">
+                <div id="page-grid" class="grid grid-cols-5 gap-6">
+                    <!-- Thumbnails Injected via JS -->
+                </div>
+            </div>
+            <div class="p-4 border-t border-gray-200 flex justify-end gap-3 bg-gray-50 rounded-b-xl">
+                <button onclick="closePageManager()" class="px-5 py-2 text-gray-600 hover:bg-gray-200 rounded-lg font-medium transition-colors">Close</button>
+                <button onclick="applyPageManagerChanges()" class="px-5 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors">Apply & Reload</button>
+            </div>
+        </div>
+    </div>
+
+    <!-- Signature Modal (unchanged structure) -->
+    <div id="signature-modal" class="fixed inset-0 z-50 hidden flex items-center justify-center modal-bg">
+        <div class="bg-white rounded-xl shadow-2xl p-6 w-[550px] max-w-[95%]">
+            <h2 class="text-xl font-bold mb-4">Add Signature</h2>
+            <div class="flex border-b border-gray-200 mb-4">
+                <button onclick="switchSigTab('saved')" id="tab-saved" class="sig-tab flex-1 py-2 text-sm text-gray-500 hover:text-gray-800 transition-colors">Saved</button>
+                <button onclick="switchSigTab('draw')" id="tab-draw" class="sig-tab active flex-1 py-2 text-sm text-gray-500 hover:text-gray-800 transition-colors">Draw</button>
+                <button onclick="switchSigTab('type')" id="tab-type" class="sig-tab flex-1 py-2 text-sm text-gray-500 hover:text-gray-800 transition-colors">Type</button>
+            </div>
+            <div id="content-saved" class="hidden h-[200px] overflow-y-auto mb-4">
+                <div id="saved-sigs-grid" class="grid grid-cols-2 gap-3"></div>
+                <div id="no-saved-sigs" class="hidden text-center text-gray-400 mt-10 text-sm">No saved signatures. Draw or type one first.</div>
+            </div>
+            <div id="content-draw" class="mb-4">
+                <div class="border-2 border-dashed border-gray-300 rounded-lg bg-gray-50 relative">
+                    <canvas id="sig-canvas" width="500" height="200" class="w-full cursor-crosshair rounded-lg touch-none"></canvas>
+                </div>
+                <div class="text-right mt-2"><button onclick="clearSignature()" class="text-gray-500 hover:text-red-500 text-sm"><i class="fa-solid fa-eraser"></i> Clear Pad</button></div>
+            </div>
+            <div id="content-type" class="hidden mb-4 h-[200px] flex flex-col">
+                <input type="text" id="type-sig-input" placeholder="Type your name..." class="w-full border border-gray-300 rounded-lg px-4 py-3 mb-4 focus:outline-none focus:ring-2 focus:ring-blue-500 font-cursive text-3xl">
+                <div class="flex-1 border-2 border-dashed border-gray-300 rounded-lg bg-gray-50 flex items-center justify-center p-4 overflow-hidden"><img id="type-sig-preview" class="max-w-full max-h-full opacity-0 transition-opacity" src=""></div>
+            </div>
+            <div class="flex justify-between items-center pt-2 border-t border-gray-100">
+                <label class="flex items-center space-x-2 text-sm text-gray-600"><input type="checkbox" id="save-sig-checkbox" checked class="rounded"><span>Save for later</span></label>
+                <div class="space-x-2">
+                    <button onclick="closeSignatureModal()" class="px-4 py-2 text-gray-600 hover:bg-gray-100 rounded-lg">Cancel</button>
+                    <button onclick="applySignature()" class="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg">Apply Signature</button>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        // --- State Variables ---
+        let originalPdfBytes = null;
+        let pdfDocView = null;
+        let scale = 1.5; 
+        let currentMode = 'none'; 
+        let pendingMediaDataUrl = null;
+        let selectedAnnotationId = null;
+        let resizeObservers = {}; 
+
+        // Annotations array stores unscaled "PDF Points" to handle zooming perfectly
+        // { id, pageNum, type: 'text'|'image'|'rect'|'circle'|'arrow'|'pen', content, pdfX, pdfY, pdfWidth, pdfHeight, size, color, style, pathData }
+        let annotations = []; 
+        let searchHighlights = [];
+
+        // Pen Drawing State
+        let isDrawingPen = false;
+        let currentPenPath = [];
+        let currentPenAnnotationId = null;
+
+        // Page Manager State
+        let pmPdfDoc = null; 
+        let pmSelectedPage = null;
+
+        // --- DOM Elements ---
+        const pdfContainer = document.getElementById('pdf-container');
+        const toolsSection = document.getElementById('tools-section');
+        const btnSave = document.getElementById('btn-save');
+        const statusText = document.getElementById('status-text');
+        const formatToolbar = document.getElementById('format-toolbar');
+
+        // --- Helper: Touch / Mouse Normalization ---
+        function getEventCoords(e) {
+            if (e.touches && e.touches.length > 0) return { x: e.touches[0].clientX, y: e.touches[0].clientY };
+            if (e.changedTouches && e.changedTouches.length > 0) return { x: e.changedTouches[0].clientX, y: e.changedTouches[0].clientY };
+            return { x: e.clientX, y: e.clientY };
+        }
+
+        // --- Keyboard Controls ---
+        document.addEventListener('keydown', (e) => {
+            if ((e.key === 'Delete' || e.key === 'Backspace') && selectedAnnotationId) {
+                if (document.activeElement.classList.contains('annotation-text')) return;
+                annotations = annotations.filter(a => a.id !== selectedAnnotationId);
+                const el = document.querySelector(`[data-id="${selectedAnnotationId}"]`);
+                if (el) el.remove();
+                formatToolbar.classList.add('hidden');
+                selectedAnnotationId = null;
+            }
+        });
+
+        // --- File Upload & PDF Rendering ---
+        document.getElementById('file-upload').addEventListener('change', async (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            statusText.textContent = "Loading PDF & Parsing Forms...";
+            try {
+                const arrayBuffer = await file.arrayBuffer();
+                originalPdfBytes = new Uint8Array(arrayBuffer);
+                await loadPdfAndForms(originalPdfBytes);
+            } catch (err) {
+                console.error(err);
+                statusText.innerHTML = '<i class="fa-solid fa-triangle-exclamation text-red-500"></i> Error loading PDF.';
+                alert(err.message === "PDF is password protected." ? "Cannot edit encrypted/password-protected PDFs." : "Could not load the PDF.");
+            }
+        });
+
+        async function loadPdfAndForms(bytes) {
+            // 1. Scan for AcroForms natively using PDF-Lib and convert them to our Annotations
+            const pdfDoc = await PDFLib.PDFDocument.load(bytes);
+            const form = pdfDoc.getForm();
+            const fields = form.getFields();
+            
+            // Clear old annotations if loading new file
+            annotations = [];
+            
+            if (fields.length > 0) {
+                const pages = pdfDoc.getPages();
+                fields.forEach(field => {
+                    try {
+                        const widgets = field.acroField.getWidgets();
+                        widgets.forEach(widget => {
+                            const rect = widget.getRectangle();
+                            const pageRef = widget.P();
+                            let pageNum = 1;
+                            // Find page number by reference matching
+                            for (let i = 0; i < pages.length; i++) {
+                                if (pages[i].ref === pageRef) { pageNum = i + 1; break; }
+                            }
+
+                            // Convert PDF-Lib rect to our coordinate system
+                            const fieldHeight = rect.height;
+                            const pdfY = pages[pageNum-1].getHeight() - rect.y - fieldHeight;
+
+                            if (field instanceof PDFLib.PDFTextField) {
+                                createAnnotationObj(pageNum, 'text', field.getText() || '', rect.x, pdfY, rect.width, fieldHeight, {size: 14, color: '#000000'});
+                            } else if (field instanceof PDFLib.PDFCheckBox) {
+                                createAnnotationObj(pageNum, 'text', field.isChecked() ? '✔' : '', rect.x, pdfY, rect.width, fieldHeight, {size: 16, color: '#000000'});
+                            }
+                        });
+                    } catch(e) {} // Ignore unsupported complex fields safely
+                });
+                
+                // Flatten form natively so it doesn't double-render
+                form.flatten();
+                originalPdfBytes = await pdfDoc.save(); 
+            }
+
+            // 2. Load into pdf.js for rendering
+            const pdfjsData = originalPdfBytes.slice();
+            const loadingTask = pdfjsLib.getDocument({ data: pdfjsData });
+            loadingTask.onPassword = () => { throw new Error("PDF is password protected."); };
+            pdfDocView = await loadingTask.promise;
+            
+            toolsSection.classList.remove('opacity-50', 'pointer-events-none');
+            btnSave.classList.remove('opacity-50', 'pointer-events-none');
+            document.getElementById('btn-page-manager').classList.remove('opacity-50', 'pointer-events-none');
+
+            await renderAllPages();
+            statusText.innerHTML = '<i class="fa-solid fa-circle-check text-green-500"></i> Loaded. Auto-filled forms are editable!';
+        }
+
+        // Handle Image Upload Tool
+        document.getElementById('image-upload').addEventListener('change', (e) => {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (event) => { pendingMediaDataUrl = event.target.result; setMode('image'); document.getElementById('image-upload').value = ''; };
+            reader.readAsDataURL(file);
+        });
+
+        async function renderAllPages() {
+            if (!pdfDocView) return;
+            pdfContainer.innerHTML = ''; 
+            searchHighlights = []; // clear search
+
+            for (let i = 1; i <= pdfDocView.numPages; i++) {
+                const wrapper = document.createElement('div');
+                wrapper.className = 'page-wrapper';
+                wrapper.dataset.page = i;
+                
+                const canvas = document.createElement('canvas');
+                const overlay = document.createElement('div');
+                overlay.className = 'pdf-overlay';
+                overlay.dataset.page = i;
+                
+                wrapper.appendChild(canvas);
+                wrapper.appendChild(overlay);
+                pdfContainer.appendChild(wrapper);
+
+                const page = await pdfDocView.getPage(i);
+                const viewport = page.getViewport({ scale: scale });
+                
+                canvas.width = viewport.width; canvas.height = viewport.height;
+                wrapper.style.width = viewport.width + 'px'; wrapper.style.height = viewport.height + 'px';
+
+                await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+
+                renderAnnotationsForPage(i, overlay);
+                setupOverlayInteractions(overlay, i);
+            }
+        }
+
+        function zoom(delta) {
+            if (!pdfDocView) return;
+            scale = Math.max(0.5, Math.min(3.0, scale + delta));
+            document.getElementById('zoom-level').textContent = Math.round(scale * 100) + '%';
+            renderAllPages();
+            formatToolbar.classList.add('hidden');
+        }
+
+        // --- Text Search Engine ---
+        async function executeSearch() {
+            if (!pdfDocView) return;
+            const query = document.getElementById('pdf-search').value.toLowerCase();
+            
+            // Remove old highlights
+            document.querySelectorAll('.search-highlight').forEach(el => el.remove());
+            if (!query) return;
+
+            statusText.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-blue-500"></i> Searching...';
+            let foundCount = 0;
+
+            for (let i = 1; i <= pdfDocView.numPages; i++) {
+                const page = await pdfDocView.getPage(i);
+                const textContent = await page.getTextContent();
+                const overlay = document.querySelector(`.pdf-overlay[data-page="${i}"]`);
+                
+                textContent.items.forEach(item => {
+                    if (item.str.toLowerCase().includes(query)) {
+                        foundCount++;
+                        // Item.transform is [scaleX, skewY, skewX, scaleY, translateX, translateY]
+                        const tx = item.transform;
+                        const fontSize = Math.sqrt((tx[2] * tx[2]) + (tx[3] * tx[3]));
+                        
+                        // Convert PDF space to viewport space
+                        const pdfY = page.getViewport({scale:1}).height - tx[5] - fontSize;
+                        
+                        const highlight = document.createElement('div');
+                        highlight.className = 'search-highlight';
+                        highlight.style.left = (tx[4] * scale) + 'px';
+                        highlight.style.top = (pdfY * scale) + 'px';
+                        highlight.style.width = (item.width * scale) + 'px';
+                        highlight.style.height = (fontSize * scale) + 'px';
+                        overlay.appendChild(highlight);
+                        
+                        // Scroll to first result
+                        if (foundCount === 1) highlight.scrollIntoView({behavior: 'smooth', block: 'center'});
+                    }
+                });
+            }
+            statusText.innerHTML = `<i class="fa-solid fa-check text-green-500"></i> Found ${foundCount} matches.`;
+        }
+
+
+        // --- Tools & Interaction ---
+        function setMode(mode) {
+            currentMode = currentMode === mode ? 'none' : mode;
+            document.querySelectorAll('.tool-btn').forEach(btn => btn.classList.remove('tool-active'));
+            
+            if (currentMode !== 'none') {
+                document.getElementById(`btn-${currentMode}`).classList.add('tool-active');
+                pdfContainer.className = `flex-1 overflow-y-auto p-8 relative mode-${currentMode}`;
+                const t = { 'text':'place text','date':'place date','check':'drop a check','cross':'drop a cross','highlight':'drop highlight','whiteout':'drop whiteout','circle':'draw circle','arrow':'draw arrow','pen':'draw freely', 'signature':'place signature','image':'place image' };
+                statusText.innerHTML = `<i class="fa-solid fa-crosshairs text-blue-500"></i> Click/Drag to ${t[currentMode]}.`;
+            } else {
+                pdfContainer.className = 'flex-1 overflow-y-auto p-8 relative';
+                statusText.textContent = "Select a tool from the sidebar.";
+                pendingMediaDataUrl = null;
+            }
+        }
+
+        function handleContainerClick(e) {
+            if (!e.target.closest('.annotation') && !e.target.closest('#format-toolbar')) deselectAll();
+        }
+
+        function deselectAll() {
+            document.querySelectorAll('.annotation').forEach(el => el.classList.remove('selected'));
+            selectedAnnotationId = null;
+            formatToolbar.classList.add('hidden');
+        }
+
+        function setupOverlayInteractions(overlay, pageNum) {
+            let startX, startY;
+            let tempShape = null;
+
+            const handleDown = (e) => {
+                if (e.target !== overlay) return;
+                const rect = overlay.getBoundingClientRect();
+                const coords = getEventCoords(e);
+                startX = coords.x - rect.left;
+                startY = coords.y - rect.top;
+
+                if (currentMode === 'pen') {
+                    isDrawingPen = true;
+                    currentPenPath = [{x: startX / scale, y: startY / scale}];
+                    const id = 'ann_' + Date.now();
+                    currentPenAnnotationId = id;
+                    const ann = { id, pageNum, type: 'pen', pathData: currentPenPath, size: 2, color: '#000000', pdfX:0, pdfY:0, pdfWidth:0, pdfHeight:0 };
+                    annotations.push(ann);
+                    renderSingleAnnotation(ann, overlay);
+                } 
+                else if (currentMode === 'circle') {
+                    tempShape = document.createElement('div');
+                    tempShape.style.position = 'absolute';
+                    tempShape.style.border = '2px solid red';
+                    tempShape.style.borderRadius = '50%';
+                    tempShape.style.left = startX + 'px';
+                    tempShape.style.top = startY + 'px';
+                    overlay.appendChild(tempShape);
+                }
+                else if (currentMode === 'arrow') {
+                    tempShape = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                    tempShape.style.position = 'absolute';
+                    tempShape.style.left = '0'; tempShape.style.top = '0';
+                    tempShape.style.width = '100%'; tempShape.style.height = '100%';
+                    tempShape.style.pointerEvents = 'none';
+                    const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+                    line.setAttribute('x1', startX); line.setAttribute('y1', startY);
+                    line.setAttribute('x2', startX); line.setAttribute('y2', startY);
+                    line.setAttribute('stroke', 'purple'); line.setAttribute('stroke-width', '2');
+                    tempShape.appendChild(line);
+                    overlay.appendChild(tempShape);
+                }
+            };
+
+            const handleMove = (e) => {
+                if (isDrawingPen && currentMode === 'pen') {
+                    const rect = overlay.getBoundingClientRect();
+                    const coords = getEventCoords(e);
+                    currentPenPath.push({x: (coords.x - rect.left) / scale, y: (coords.y - rect.top) / scale});
+                    // Re-render the specific SVG path
+                    const svgPath = document.querySelector(`.annotation[data-id="${currentPenAnnotationId}"] path`);
+                    if (svgPath) svgPath.setAttribute('d', generateSvgPathString(currentPenPath));
+                }
+                else if (tempShape) {
+                    const rect = overlay.getBoundingClientRect();
+                    const coords = getEventCoords(e);
+                    const currentX = coords.x - rect.left;
+                    const currentY = coords.y - rect.top;
+                    
+                    if (currentMode === 'circle') {
+                        const width = Math.abs(currentX - startX);
+                        const height = Math.abs(currentY - startY);
+                        tempShape.style.left = Math.min(startX, currentX) + 'px';
+                        tempShape.style.top = Math.min(startY, currentY) + 'px';
+                        tempShape.style.width = width + 'px';
+                        tempShape.style.height = height + 'px';
+                    } else if (currentMode === 'arrow') {
+                        const line = tempShape.querySelector('line');
+                        line.setAttribute('x2', currentX);
+                        line.setAttribute('y2', currentY);
+                    }
+                }
+            };
+
+            const handleUp = (e) => {
+                const rect = overlay.getBoundingClientRect();
+                const coords = getEventCoords(e);
+                const endX = coords.x - rect.left;
+                const endY = coords.y - rect.top;
+
+                if (isDrawingPen && currentMode === 'pen') {
+                    isDrawingPen = false;
+                }
+                else if (tempShape) {
+                    tempShape.remove();
+                    tempShape = null;
+
+                    if (currentMode === 'circle') {
+                        const w = Math.abs(endX - startX); const h = Math.abs(endY - startY);
+                        if (w > 5 && h > 5) {
+                            createAnnotationObj(pageNum, 'circle', '', Math.min(startX, endX)/scale, Math.min(startY, endY)/scale, w/scale, h/scale, {size: 2, color: '#ef4444'});
+                        }
+                    } else if (currentMode === 'arrow') {
+                        if (Math.abs(endX-startX)>5 || Math.abs(endY-startY)>5) {
+                            // Save arrow line path relative to bounding box
+                            const minX = Math.min(startX, endX); const minY = Math.min(startY, endY);
+                            const w = Math.abs(endX - startX); const h = Math.abs(endY - startY);
+                            const p = [
+                                {x: (startX-minX)/scale, y: (startY-minY)/scale},
+                                {x: (endX-minX)/scale, y: (endY-minY)/scale}
+                            ];
+                            createAnnotationObj(pageNum, 'arrow', '', minX/scale, minY/scale, w/scale, h/scale, {size: 2, color: '#a855f7'}, p);
+                        }
+                    }
+                    setMode('none');
+                }
+                // Handle click for static tools (text, highlight box drop)
+                else if (e.target === overlay && Math.abs(endX - startX) < 5 && Math.abs(endY - startY) < 5) {
+                    handleStaticClick(pageNum, startX/scale, startY/scale);
+                }
+            };
+
+            overlay.addEventListener('mousedown', handleDown);
+            overlay.addEventListener('mousemove', handleMove);
+            window.addEventListener('mouseup', handleUp); // window to catch off-canvas drops
+
+            overlay.addEventListener('touchstart', handleDown, {passive: false});
+            overlay.addEventListener('touchmove', handleMove, {passive: false});
+            window.addEventListener('touchend', handleUp);
+        }
+
+        function handleStaticClick(pageNum, pdfX, pdfY) {
+            if (currentMode === 'text') { createAnnotationObj(pageNum, 'text', '', pdfX, pdfY); setMode('none'); }
+            else if (currentMode === 'date') { createAnnotationObj(pageNum, 'text', new Date().toLocaleDateString(), pdfX, pdfY); setMode('none'); }
+            else if (currentMode === 'check') { createAnnotationObj(pageNum, 'text', '✔', pdfX, pdfY, 0, 0, { size: 24, color: '#000000' }); setMode('none'); }
+            else if (currentMode === 'cross') { createAnnotationObj(pageNum, 'text', '✘', pdfX, pdfY, 0, 0, { size: 24, color: '#000000' }); setMode('none'); }
+            else if (currentMode === 'whiteout') { createAnnotationObj(pageNum, 'rect', '', pdfX, pdfY, 150, 20, { fill: '#ffffff', opacity: 1.0 }); setMode('none'); }
+            else if (currentMode === 'highlight') { createAnnotationObj(pageNum, 'rect', '', pdfX, pdfY, 150, 20, { fill: '#fef08a', opacity: 0.5 }); setMode('none'); }
+            else if ((currentMode === 'signature' || currentMode === 'image') && pendingMediaDataUrl) {
+                const img = new Image();
+                img.onload = () => {
+                    let w = img.width; let h = img.height;
+                    if (w > 150) { h = h * (150 / w); w = 150; }
+                    createAnnotationObj(pageNum, 'image', pendingMediaDataUrl, pdfX, pdfY, w, h);
+                    pendingMediaDataUrl = null; setMode('none');
+                };
+                img.src = pendingMediaDataUrl;
+            }
+        }
+
+        function createAnnotationObj(pageNum, type, content, pdfX, pdfY, pdfWidth = 0, pdfHeight = 0, styleOpts = {}, pathData = null) {
+            const ann = { id: 'ann_' + Date.now(), pageNum, type, content, pdfX, pdfY, pdfWidth, pdfHeight, size: styleOpts.size || 16, color: styleOpts.color || '#000000', style: styleOpts, pathData };
+            annotations.push(ann);
+            const overlay = document.querySelector(`.pdf-overlay[data-page="${pageNum}"]`);
+            if (overlay) renderSingleAnnotation(ann, overlay);
+        }
+
+        function generateSvgPathString(points) {
+            if (!points || points.length === 0) return '';
+            return points.map((p, i) => (i === 0 ? `M ${p.x * scale} ${p.y * scale}` : `L ${p.x * scale} ${p.y * scale}`)).join(' ');
+        }
+
+        function renderAnnotationsForPage(pageNum, overlay) {
+            annotations.filter(a => a.pageNum === pageNum).forEach(ann => renderSingleAnnotation(ann, overlay));
+        }
+
+        function renderSingleAnnotation(ann, overlay) {
+            const div = document.createElement('div');
+            div.className = 'annotation';
+            div.dataset.id = ann.id;
+            
+            // Special handling for full-page SVG elements (Pen) vs bounding-box elements
+            if (ann.type === 'pen') {
+                div.style.left = '0'; div.style.top = '0';
+                div.style.width = '100%'; div.style.height = '100%';
+                div.style.pointerEvents = 'none'; // click through pen strokes
+            } else {
+                div.style.left = (ann.pdfX * scale) + 'px';
+                div.style.top = (ann.pdfY * scale) + 'px';
+            }
+
+            const deleteBtn = document.createElement('div');
+            deleteBtn.className = 'delete-btn';
+            deleteBtn.innerHTML = '<i class="fa-solid fa-times"></i>';
+            deleteBtn.onmousedown = deleteBtn.ontouchstart = (e) => {
+                e.stopPropagation();
+                annotations = annotations.filter(a => a.id !== ann.id);
+                if (resizeObservers[ann.id]) resizeObservers[ann.id].disconnect();
+                div.remove();
+                formatToolbar.classList.add('hidden');
+            };
+            
+            if (ann.type !== 'pen') div.appendChild(deleteBtn); // Pen deletions handle differently via clear all or complex math, keeping simple: hide delete btn for pen.
+
+            if (ann.type === 'text') {
+                const textEl = document.createElement('div');
+                textEl.className = 'annotation-text';
+                textEl.contentEditable = true;
+                textEl.innerText = ann.content;
+                textEl.style.fontSize = (ann.size * scale) + 'px';
+                textEl.style.color = ann.color;
+                textEl.onblur = () => { ann.content = textEl.innerText; };
+                textEl.oninput = () => { ann.content = textEl.innerText; };
+                div.appendChild(textEl);
+                if (ann.content === '') setTimeout(() => textEl.focus(), 50);
+            } else if (ann.type === 'image') {
+                const wrapper = document.createElement('div');
+                wrapper.className = 'annotation-shape-wrapper';
+                wrapper.style.width = (ann.pdfWidth * scale) + 'px'; wrapper.style.height = (ann.pdfHeight * scale) + 'px';
+                const img = document.createElement('img'); img.src = ann.content; img.className = 'annotation-image';
+                wrapper.appendChild(img); div.appendChild(wrapper);
+                const ro = new ResizeObserver(() => { ann.pdfWidth = wrapper.offsetWidth / scale; ann.pdfHeight = wrapper.offsetHeight / scale; });
+                ro.observe(wrapper); resizeObservers[ann.id] = ro;
+            } else if (ann.type === 'rect') {
+                const wrapper = document.createElement('div');
+                wrapper.className = 'annotation-shape-wrapper shadow-sm';
+                wrapper.style.width = (ann.pdfWidth * scale) + 'px'; wrapper.style.height = (ann.pdfHeight * scale) + 'px';
+                wrapper.style.backgroundColor = ann.style.fill; wrapper.style.opacity = ann.style.opacity;
+                if (ann.style.opacity < 1) wrapper.style.mixBlendMode = 'multiply';
+                div.appendChild(wrapper);
+                const ro = new ResizeObserver(() => { ann.pdfWidth = wrapper.offsetWidth / scale; ann.pdfHeight = wrapper.offsetHeight / scale; });
+                ro.observe(wrapper); resizeObservers[ann.id] = ro;
+            } else if (ann.type === 'circle') {
+                const wrapper = document.createElement('div');
+                wrapper.className = 'annotation-shape-wrapper';
+                wrapper.style.width = (ann.pdfWidth * scale) + 'px'; wrapper.style.height = (ann.pdfHeight * scale) + 'px';
+                wrapper.style.border = `${ann.size}px solid ${ann.color}`;
+                wrapper.style.borderRadius = '50%';
+                div.appendChild(wrapper);
+                const ro = new ResizeObserver(() => { ann.pdfWidth = wrapper.offsetWidth / scale; ann.pdfHeight = wrapper.offsetHeight / scale; });
+                ro.observe(wrapper); resizeObservers[ann.id] = ro;
+            } else if (ann.type === 'arrow') {
+                const wrapper = document.createElement('div');
+                wrapper.className = 'annotation-shape-wrapper';
+                wrapper.style.width = (ann.pdfWidth * scale) + 'px'; wrapper.style.height = (ann.pdfHeight * scale) + 'px';
+                const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                svg.style.width = '100%'; svg.style.height = '100%';
+                const defs = document.createElementNS('http://www.w3.org/2000/svg', 'defs');
+                defs.innerHTML = `<marker id="arrowhead-${ann.id}" markerWidth="10" markerHeight="7" refX="9" refY="3.5" orient="auto"><polygon points="0 0, 10 3.5, 0 7" fill="${ann.color}"/></marker>`;
+                svg.appendChild(defs);
+                const line = document.createElementNS('http://www.w3.org/2000/svg', 'line');
+                // Dynamically bind to wrapper resize
+                const ro = new ResizeObserver(() => {
+                    ann.pdfWidth = wrapper.offsetWidth / scale; ann.pdfHeight = wrapper.offsetHeight / scale;
+                    line.setAttribute('x1', ann.pathData[0].x * scale); line.setAttribute('y1', ann.pathData[0].y * scale);
+                    line.setAttribute('x2', ann.pathData[1].x * scale); line.setAttribute('y2', ann.pathData[1].y * scale);
+                });
+                ro.observe(wrapper); resizeObservers[ann.id] = ro;
+                
+                line.setAttribute('stroke', ann.color); line.setAttribute('stroke-width', ann.size);
+                line.setAttribute('marker-end', `url(#arrowhead-${ann.id})`);
+                svg.appendChild(line); wrapper.appendChild(svg); div.appendChild(wrapper);
+            } else if (ann.type === 'pen') {
+                const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                svg.setAttribute('class', 'annotation-svg-wrapper');
+                const path = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+                path.setAttribute('d', generateSvgPathString(ann.pathData));
+                path.setAttribute('stroke', ann.color); path.setAttribute('stroke-width', ann.size);
+                path.setAttribute('fill', 'none'); path.setAttribute('stroke-linecap', 'round'); path.setAttribute('stroke-linejoin', 'round');
+                svg.appendChild(path); div.appendChild(svg);
+            }
+
+            overlay.appendChild(div);
+
+            if (ann.type !== 'pen') {
+                div.addEventListener('mousedown', (e) => selectAnnotation(e, div, ann));
+                div.addEventListener('touchstart', (e) => selectAnnotation(e, div, ann), {passive: false});
+                makeDraggable(div, ann, overlay);
+            }
+        }
+
+        function selectAnnotation(e, div, ann) {
+            if (e.target.classList.contains('delete-btn')) return;
+            deselectAll();
+            div.classList.add('selected');
+            selectedAnnotationId = ann.id;
+
+            if (['text', 'circle', 'arrow'].includes(ann.type)) {
+                const rect = div.getBoundingClientRect();
+                const containerRect = pdfContainer.getBoundingClientRect();
+                
+                formatToolbar.style.left = (rect.left - containerRect.left + pdfContainer.scrollLeft) + 'px';
+                formatToolbar.style.top = Math.max(0, rect.top - containerRect.top + pdfContainer.scrollTop - 45) + 'px';
+                formatToolbar.classList.remove('hidden');
+
+                document.getElementById('tool-size').value = ann.size;
+                document.getElementById('tool-color').value = ann.color;
+            }
+        }
+
+        function updateSelectedFormat() {
+            if (!selectedAnnotationId) return;
+            const ann = annotations.find(a => a.id === selectedAnnotationId);
+            if (!ann) return;
+
+            ann.size = parseInt(document.getElementById('tool-size').value);
+            ann.color = document.getElementById('tool-color').value;
+
+            const div = document.querySelector(`.annotation[data-id="${ann.id}"]`);
+            if (ann.type === 'text') {
+                const tEl = div.querySelector('.annotation-text');
+                tEl.style.fontSize = (ann.size * scale) + 'px'; tEl.style.color = ann.color;
+            } else if (ann.type === 'circle') {
+                const shape = div.querySelector('.annotation-shape-wrapper');
+                shape.style.border = `${ann.size}px solid ${ann.color}`;
+            } else if (ann.type === 'arrow') {
+                const line = div.querySelector('line'); const polygon = div.querySelector('polygon');
+                line.setAttribute('stroke', ann.color); line.setAttribute('stroke-width', ann.size);
+                if(polygon) polygon.setAttribute('fill', ann.color);
+            }
+        }
+
+        function makeDraggable(element, annObj, overlay) {
+            let isDragging = false, startX, startY, initialLeft, initialTop;
+
+            const onDragStart = (e) => {
+                if (e.target.classList.contains('delete-btn') || currentMode !== 'none') return;
+                const rect = element.getBoundingClientRect(); const coords = getEventCoords(e);
+                if (e.target.closest('.annotation-shape-wrapper') && coords.x > rect.right - 20 && coords.y > rect.bottom - 20) return; 
+
+                isDragging = true; startX = coords.x; startY = coords.y;
+                initialLeft = parseFloat(element.style.left || 0); initialTop = parseFloat(element.style.top || 0);
+                element.style.opacity = 0.8;
+            };
+
+            const onDragMove = (e) => {
+                if (!isDragging) return;
+                if (e.type === 'touchmove') e.preventDefault(); 
+                const coords = getEventCoords(e);
+                let newLeft = initialLeft + (coords.x - startX); let newTop = initialTop + (coords.y - startY);
+                const overlayRect = overlay.getBoundingClientRect();
+                newLeft = Math.max(0, Math.min(newLeft, overlayRect.width - element.offsetWidth));
+                newTop = Math.max(0, Math.min(newTop, overlayRect.height - element.offsetHeight));
+                element.style.left = newLeft + 'px'; element.style.top = newTop + 'px';
+            };
+
+            const onDragEnd = () => {
+                if (isDragging) {
+                    annObj.pdfX = parseFloat(element.style.left) / scale; annObj.pdfY = parseFloat(element.style.top) / scale;
+                    element.style.opacity = 1; isDragging = false;
+                }
+            };
+
+            element.addEventListener('mousedown', onDragStart); document.addEventListener('mousemove', onDragMove); document.addEventListener('mouseup', onDragEnd);
+            element.addEventListener('touchstart', onDragStart, {passive: false}); document.addEventListener('touchmove', onDragMove, {passive: false}); document.addEventListener('touchend', onDragEnd);
+        }
+
+        // --- Page Manager Logic ---
+        async function openPageManager() {
+            if (!originalPdfBytes) return;
+            document.getElementById('page-modal').classList.remove('hidden');
+            pmPdfDoc = await PDFLib.PDFDocument.load(originalPdfBytes);
+            pmSelectedPage = 0;
+            renderPageManagerGrid();
+        }
+
+        function closePageManager() {
+            document.getElementById('page-modal').classList.add('hidden');
+            pmPdfDoc = null;
+        }
+
+        async function renderPageManagerGrid() {
+            const grid = document.getElementById('page-grid');
+            grid.innerHTML = '';
+            const pages = pmPdfDoc.getPages();
+            
+            // We need a visual thumbnail. For performance, we'll just use a CSS placeholder 
+            // instead of re-rendering pdf.js instances inside the modal.
+            pages.forEach((page, index) => {
+                const angle = page.getRotation().angle;
+                const div = document.createElement('div');
+                div.className = `page-thumb-wrapper bg-white shadow rounded-lg p-2 flex flex-col items-center justify-center h-48 ${pmSelectedPage === index ? 'selected' : ''}`;
+                div.onclick = () => { pmSelectedPage = index; renderPageManagerGrid(); };
+                
+                const icon = document.createElement('i');
+                icon.className = 'fa-regular fa-file-pdf text-4xl text-gray-300 mb-2 transition-transform';
+                icon.style.transform = `rotate(${angle}deg)`;
+                
+                const label = document.createElement('span');
+                label.className = 'text-xs font-medium text-gray-600';
+                label.innerText = `Page ${index + 1}`;
+
+                div.appendChild(icon); div.appendChild(label); grid.appendChild(div);
+            });
+        }
+
+        function pmAction(action) {
+            if (pmSelectedPage === null) return;
+            const pages = pmPdfDoc.getPages();
+            
+            if (action === 'delete') {
+                if (pages.length <= 1) return alert("Cannot delete the last page.");
+                pmPdfDoc.removePage(pmSelectedPage);
+                pmSelectedPage = Math.max(0, pmSelectedPage - 1);
+            } 
+            else if (action === 'rotate-cw' || action === 'rotate-ccw') {
+                const page = pmPdfDoc.getPage(pmSelectedPage);
+                const currentRotation = page.getRotation().angle;
+                const dir = action === 'rotate-cw' ? 90 : -90;
+                page.setRotation(PDFLib.degrees(currentRotation + dir));
+            }
+            else if (action === 'add-blank') {
+                const { width, height } = pages[0].getSize();
+                pmPdfDoc.insertPage(pmSelectedPage + 1, [width, height]);
+                pmSelectedPage++;
+            }
+            renderPageManagerGrid();
+        }
+
+        async function applyPageManagerChanges() {
+            statusText.textContent = "Applying structure changes...";
+            closePageManager();
+            
+            // Re-export modified structural PDF
+            originalPdfBytes = await pmPdfDoc.save();
+            
+            // The document structure changed, so old annotations mapped to specific pages 
+            // might be invalid. Safest approach is to clear them.
+            annotations = []; 
+            
+            // Reload viewer
+            const pdfjsData = originalPdfBytes.slice();
+            const loadingTask = pdfjsLib.getDocument({ data: pdfjsData });
+            pdfDocView = await loadingTask.promise;
+            await renderAllPages();
+            
+            statusText.innerHTML = '<i class="fa-solid fa-check text-green-500"></i> Pages updated successfully.';
+        }
+
+
+        // --- Signature Pad Logic ---
+        const sigModal = document.getElementById('signature-modal');
+        const sigCanvas = document.getElementById('sig-canvas');
+        const sigCtx = sigCanvas.getContext('2d');
+        let isDrawing = false, activeSigTab = 'draw', savedSignatures = JSON.parse(localStorage.getItem('pdf_editor_signatures') || '[]'), selectedSavedSigIndex = null;
+
+        sigCtx.lineWidth = 3; sigCtx.lineCap = 'round'; sigCtx.lineJoin = 'round'; sigCtx.strokeStyle = '#000000';
+
+        function openSignatureModal() {
+            setMode('none'); sigModal.classList.remove('hidden');
+            if (savedSignatures.length > 0) switchSigTab('saved'); else switchSigTab('draw');
+            clearSignature(); document.getElementById('type-sig-input').value = ''; document.getElementById('type-sig-preview').style.opacity = '0';
+        }
+        function closeSignatureModal() { sigModal.classList.add('hidden'); }
+
+        function switchSigTab(tabId) {
+            activeSigTab = tabId;
+            ['saved', 'draw', 'type'].forEach(id => {
+                document.getElementById(`tab-${id}`).classList.toggle('active', id === tabId);
+                document.getElementById(`content-${id}`).classList.toggle('hidden', id !== tabId);
+            });
+            if (tabId === 'saved') renderSavedSignatures();
+            if (tabId === 'type') setTimeout(() => document.getElementById('type-sig-input').focus(), 50);
+        }
+
+        function renderSavedSignatures() {
+            const grid = document.getElementById('saved-sigs-grid'); const noSigs = document.getElementById('no-saved-sigs');
+            grid.innerHTML = '';
+            if (savedSignatures.length === 0) { grid.classList.add('hidden'); noSigs.classList.remove('hidden'); selectedSavedSigIndex = null; return; }
+            grid.classList.remove('hidden'); noSigs.classList.add('hidden');
+            savedSignatures.forEach((dataUrl, index) => {
+                const div = document.createElement('div');
+                div.className = `saved-sig-item relative rounded-lg p-2 cursor-pointer flex items-center justify-center bg-white border-gray-200 shadow-sm hover:shadow transition-all ${selectedSavedSigIndex === index ? 'selected' : ''}`;
+                div.onclick = () => { selectedSavedSigIndex = index; renderSavedSignatures(); };
+                const img = document.createElement('img'); img.src = dataUrl; img.className = 'max-h-[60px] max-w-full object-contain pointer-events-none';
+                const delBtn = document.createElement('button'); delBtn.innerHTML = '<i class="fa-solid fa-times"></i>'; delBtn.className = 'absolute -top-2 -right-2 bg-red-500 text-white rounded-full w-6 h-6 flex items-center justify-center text-xs opacity-0 transition-opacity hover:bg-red-600';
+                div.addEventListener('mouseenter', () => delBtn.style.opacity = '1'); div.addEventListener('mouseleave', () => delBtn.style.opacity = '0');
+                delBtn.onclick = (e) => { e.stopPropagation(); savedSignatures.splice(index, 1); localStorage.setItem('pdf_editor_signatures', JSON.stringify(savedSignatures)); if (selectedSavedSigIndex === index) selectedSavedSigIndex = null; renderSavedSignatures(); };
+                div.appendChild(img); div.appendChild(delBtn); grid.appendChild(div);
+            });
+            if (selectedSavedSigIndex === null && savedSignatures.length > 0) { selectedSavedSigIndex = 0; renderSavedSignatures(); }
+        }
+
+        function clearSignature() { sigCtx.clearRect(0, 0, sigCanvas.width, sigCanvas.height); }
+
+        function getCanvasPos(c, e) {
+            const rect = c.getBoundingClientRect(); const coords = getEventCoords(e);
+            return { x: (coords.x - rect.left) * (c.width / rect.width), y: (coords.y - rect.top) * (c.height / rect.height) };
+        }
+
+        const startDrawing = (e) => { e.preventDefault(); isDrawing = true; const pos = getCanvasPos(sigCanvas, e); sigCtx.beginPath(); sigCtx.moveTo(pos.x, pos.y); };
+        const draw = (e) => { if (!isDrawing) return; e.preventDefault(); const pos = getCanvasPos(sigCanvas, e); sigCtx.lineTo(pos.x, pos.y); sigCtx.stroke(); };
+        const stopDrawing = () => isDrawing = false;
+
+        sigCanvas.addEventListener('mousedown', startDrawing); sigCanvas.addEventListener('mousemove', draw); sigCanvas.addEventListener('mouseup', stopDrawing); sigCanvas.addEventListener('mouseout', stopDrawing);
+        sigCanvas.addEventListener('touchstart', startDrawing, {passive: false}); sigCanvas.addEventListener('touchmove', draw, {passive: false}); sigCanvas.addEventListener('touchend', stopDrawing); sigCanvas.addEventListener('touchcancel', stopDrawing);
+
+        function getCroppedSignatureData() {
+            const w = sigCanvas.width, h = sigCanvas.height, imgData = sigCtx.getImageData(0, 0, w, h), data = imgData.data;
+            let minX = w, minY = h, maxX = 0, maxY = 0;
+            for (let y = 0; y < h; y++) { for (let x = 0; x < w; x++) { if (data[(y * w + x) * 4 + 3] > 0) { minX = Math.min(minX, x); maxX = Math.max(maxX, x); minY = Math.min(minY, y); maxY = Math.max(maxY, y); } } }
+            if (minX > maxX) return null; 
+            const pad = 10; minX = Math.max(0, minX - pad); minY = Math.max(0, minY - pad); maxX = Math.min(w, maxX + pad); maxY = Math.min(h, maxY + pad);
+            const cCanvas = document.createElement('canvas'); cCanvas.width = maxX - minX; cCanvas.height = maxY - minY;
+            cCanvas.getContext('2d').putImageData(sigCtx.getImageData(minX, minY, cCanvas.width, cCanvas.height), 0, 0);
+            return cCanvas.toDataURL('image/png');
+        }
+
+        const typeInput = document.getElementById('type-sig-input'); const typePreview = document.getElementById('type-sig-preview');
+        typeInput.addEventListener('input', () => {
+            const text = typeInput.value.trim();
+            if (!text) { typePreview.style.opacity = '0'; return; }
+            const tCanvas = document.createElement('canvas'); const tCtx = tCanvas.getContext('2d');
+            tCtx.font = `72px "Dancing Script"`; const metrics = tCtx.measureText(text);
+            tCanvas.width = metrics.width + 20; tCanvas.height = 72 * 1.5;
+            tCtx.font = `72px "Dancing Script"`; tCtx.textBaseline = 'middle'; tCtx.fillText(text, 10, tCanvas.height / 2);
+            typePreview.src = tCanvas.toDataURL('image/png'); typePreview.style.opacity = '1';
+        });
+
+        function applySignature() {
+            let finalDataUrl = null;
+            if (activeSigTab === 'saved') { if (selectedSavedSigIndex !== null && savedSignatures[selectedSavedSigIndex]) finalDataUrl = savedSignatures[selectedSavedSigIndex]; else return alert("Please select a saved signature."); } 
+            else if (activeSigTab === 'draw') { finalDataUrl = getCroppedSignatureData(); if (!finalDataUrl) return alert("Please draw a signature first."); } 
+            else if (activeSigTab === 'type') { if (typeInput.value.trim() === '') return alert("Please type a signature first."); finalDataUrl = typePreview.src; }
+            
+            if (document.getElementById('save-sig-checkbox').checked && activeSigTab !== 'saved') {
+                savedSignatures.push(finalDataUrl); localStorage.setItem('pdf_editor_signatures', JSON.stringify(savedSignatures));
+            }
+            pendingMediaDataUrl = finalDataUrl; closeSignatureModal(); setMode('signature');
+        }
+
+        // --- HEX to RGB utility ---
+        function hexToRgb(hex) {
+            const result = /^#?([a-f\d]{2})([a-f\d]{2})([a-f\d]{2})$/i.exec(hex);
+            return result ? { r: parseInt(result[1], 16) / 255, g: parseInt(result[2], 16) / 255, b: parseInt(result[3], 16) / 255 } : { r: 0, g: 0, b: 0 };
+        }
+
+        // --- Build SVG Path string for PDF-Lib ---
+        function convertHtmlSvgToPdfLibPath(pathDataStr) {
+            // PDF-Lib uses raw commands similar to SVG
+            return pathDataStr;
+        }
+
+        // --- PDF Saving Logic ---
+        async function savePDF() {
+            if (!originalPdfBytes) return;
+
+            statusText.textContent = "Baking changes into PDF... Please wait.";
+            btnSave.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> Saving...';
+            btnSave.disabled = true;
+
+            try {
+                document.querySelectorAll('.annotation-text').forEach(el => {
+                    const id = el.parentElement.dataset.id;
+                    const ann = annotations.find(a => a.id === id);
+                    if (ann) ann.content = el.innerText;
+                });
+
+                const pdfDoc = await PDFLib.PDFDocument.load(originalPdfBytes);
+                const helveticaFont = await pdfDoc.embedFont(PDFLib.StandardFonts.Helvetica);
+                const pages = pdfDoc.getPages();
+
+                for (const ann of annotations) {
+                    if (ann.type === 'text' && (!ann.content || ann.content.trim() === '')) continue;
+                    
+                    const page = pages[ann.pageNum - 1];
+                    const { height: pageHeight } = page.getSize();
+                    const rgb = hexToRgb(ann.color);
+                    
+                    if (ann.type === 'text') {
+                        const baselineOffset = ann.size * 0.8;
+                        const yPdf = pageHeight - ann.pdfY - baselineOffset;
+                        const lines = ann.content.split('\n');
+                        lines.forEach((line, i) => {
+                            page.drawText(line, { x: ann.pdfX, y: yPdf - (i * ann.size * 1.2), size: ann.size, font: helveticaFont, color: PDFLib.rgb(rgb.r, rgb.g, rgb.b) });
+                        });
+                    } 
+                    else if (ann.type === 'image') {
+                        let img = (ann.content.includes('image/jpeg') || ann.content.includes('image/jpg')) 
+                            ? await pdfDoc.embedJpg(ann.content) : await pdfDoc.embedPng(ann.content);
+                        page.drawImage(img, { x: ann.pdfX, y: pageHeight - ann.pdfY - ann.pdfHeight, width: ann.pdfWidth, height: ann.pdfHeight });
+                    } 
+                    else if (ann.type === 'rect') {
+                        const rgbF = hexToRgb(ann.style.fill);
+                        page.drawRectangle({ x: ann.pdfX, y: pageHeight - ann.pdfY - ann.pdfHeight, width: ann.pdfWidth, height: ann.pdfHeight, color: PDFLib.rgb(rgbF.r, rgbF.g, rgbF.b), opacity: ann.style.opacity });
+                    } 
+                    else if (ann.type === 'circle') {
+                        // pdf-lib drawEllipse uses center point
+                        page.drawEllipse({
+                            x: ann.pdfX + (ann.pdfWidth/2), y: pageHeight - ann.pdfY - (ann.pdfHeight/2),
+                            xScale: ann.pdfWidth/2, yScale: ann.pdfHeight/2,
+                            borderColor: PDFLib.rgb(rgb.r, rgb.g, rgb.b), borderWidth: ann.size, color: undefined
+                        });
+                    }
+                    else if (ann.type === 'arrow') {
+                        // Coordinate mapping inside the bound box
+                        const p1x = ann.pdfX + ann.pathData[0].x; const p1y = pageHeight - (ann.pdfY + ann.pathData[0].y);
+                        const p2x = ann.pdfX + ann.pathData[1].x; const p2y = pageHeight - (ann.pdfY + ann.pathData[1].y);
+                        page.drawLine({ start: {x: p1x, y: p1y}, end: {x: p2x, y: p2y}, thickness: ann.size, color: PDFLib.rgb(rgb.r, rgb.g, rgb.b) });
+                        
+                        // Draw arrowhead math (simplified triangle at p2)
+                        const angle = Math.atan2(p2y - p1y, p2x - p1x);
+                        const arrowSize = ann.size * 4;
+                        page.drawSvgPath(`M ${p2x} ${p2y} L ${p2x - arrowSize * Math.cos(angle - Math.PI/6)} ${p2y - arrowSize * Math.sin(angle - Math.PI/6)} L ${p2x - arrowSize * Math.cos(angle + Math.PI/6)} ${p2y - arrowSize * Math.sin(angle + Math.PI/6)} Z`, {color: PDFLib.rgb(rgb.r, rgb.g, rgb.b)});
+                    }
+                    else if (ann.type === 'pen') {
+                        // PDF-Lib drawSvgPath requires converting coordinate systems
+                        // We must flip the Y axis values mathematically inside the SVG string for it to render upright in PDF space
+                        const pdfPathStr = ann.pathData.map((p, i) => {
+                            const pY = pageHeight - p.y; // flip Y
+                            return (i === 0 ? `M ${p.x} ${pY}` : `L ${p.x} ${pY}`);
+                        }).join(' ');
+                        
+                        page.drawSvgPath(pdfPathStr, { borderColor: PDFLib.rgb(rgb.r, rgb.g, rgb.b), borderWidth: ann.size });
+                    }
+                }
+
+                const pdfBytes = await pdfDoc.save();
+                const blob = new Blob([pdfBytes], { type: 'application/pdf' });
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(blob);
+                link.download = 'edited_document.pdf';
+                link.click();
+
+                statusText.innerHTML = '<i class="fa-solid fa-check text-green-500"></i> Download complete!';
+            } catch (err) {
+                console.error("Error saving PDF: ", err);
+                statusText.innerHTML = '<i class="fa-solid fa-circle-exclamation text-red-500"></i> Error saving document.';
+                alert("There was an error saving the document. Please check console for details.");
+            } finally {
+                btnSave.innerHTML = '<i class="fa-solid fa-download"></i> Save Document';
+                btnSave.disabled = false;
+            }
+        }
+    </script>
+</body>
+</html>

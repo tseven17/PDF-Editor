@@ -1,0 +1,14 @@
+
+# --- Added by GitHub Auto-Pilot ---
+.env
+.env.*
+*.pem
+*.key
+venv/
+.venv/
+node_modules/
+
+# --- Large Media & Binary Files (GitHub Auto-Pilot) ---
+*.mp3
+*.wav
+*.mp4
